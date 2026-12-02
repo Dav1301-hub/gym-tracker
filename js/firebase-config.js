@@ -11,10 +11,10 @@
  * subir este archivo a GitHub.
  */
 export const firebaseConfig = {
-  apiKey: "AIzaSyBvNdRZxAQYo-bfk5215dvl2P9M98y70UM",
-  authDomain: "gym-tracker-90631.firebaseapp.com",
-  projectId: "gym-tracker-90631",
-  storageBucket: "gym-tracker-90631.firebasestorage.app",
-  messagingSenderId: "261567731358",
-  appId: "1:261567731358:web:03df9f9327c4c9fa850d8f"
+  apiKey: "PEGA_AQUI_TU_API_KEY",
+  authDomain: "TU-PROYECTO.firebaseapp.com",
+  projectId: "TU-PROYECTO",
+  storageBucket: "TU-PROYECTO.firebasestorage.app",
+  messagingSenderId: "000000000000",
+  appId: "1:000000000000:web:0000000000000000",
 };

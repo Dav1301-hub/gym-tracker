@@ -72,7 +72,7 @@ const fechaLarga = (iso) => aFecha(iso).toLocaleDateString("es", { weekday: "sho
 const num = (n) => String(Math.round(Number(n) * 100) / 100);
 
 /** Texto de un registro: "60 kg × 8 reps × 3 series". */
-const textoRegistro = (r) => `${num(r.peso)} kg × ${r.reps} reps × ${r.series} series`;
+const textoRegistro = (r) => `${num(r.peso)} kg × ${num(r.reps)} reps × ${num(r.series)} series`;
 
 /* ====================================================================== */
 /*  Estado                                                                */
@@ -83,7 +83,7 @@ const estado = {
   diaHoy: diaDeHoy(),           // día mostrado en la vista Hoy
   diaPlan: diaDeHoy(),          // día mostrado en la vista Plan
   ejercicioProgreso: null,      // ejercicio elegido en Progreso
-  metrica: "peso",              // "peso" | "volumen"
+  abiertos: new Set(),          // grupos desplegados en Hoy, como "dia|grupo" (por defecto todos colapsados)
   // Datos que llegan de Firestore:
   planes: {},                   // { lunes: { grupos: [...] }, … }
   ejercicios: [],               // [{ id, dia, grupo, nombre, creado }]
@@ -106,9 +106,8 @@ const gruposDe = (dia) => estado.planes[dia]?.grupos ?? [];
 function sesionesDe(registros) {
   const porFecha = new Map();
   for (const r of registros) {
-    const s = porFecha.get(r.fecha) ?? { fecha: r.fecha, pesoMax: 0, volumen: 0, registros: [] };
+    const s = porFecha.get(r.fecha) ?? { fecha: r.fecha, pesoMax: 0, registros: [] };
     s.pesoMax = Math.max(s.pesoMax, r.peso);
-    s.volumen += r.peso * r.reps * r.series; // volumen = kg totales levantados
     s.registros.push(r);
     porFecha.set(r.fecha, s);
   }
@@ -201,13 +200,22 @@ function vistaHoy() {
     return html + vacio(`No hay plan para el ${nombreDia(dia).toLowerCase()}.`, "Crear plan", "plan");
   }
 
+  // Cada grupo muscular es un desplegable (<details>), colapsado por defecto para que la vista sea corta.
+  // Cuáles están abiertos se guarda en estado.abiertos, así que sobreviven a los redibujados (p. ej. al guardar una serie).
+  const hoy = fechaISO();
+  const esHoy = dia === diaDeHoy();
   for (const grupo of grupos) {
     const lista = ejerciciosDe(dia, grupo);
-    html += `<section class="grupo"><h3>${esc(grupo)}</h3>`;
+    const clave = `${dia}|${grupo}`;
+    const hechos = lista.filter((e) => registrosDe(e.id).some((r) => r.fecha === hoy)).length;
+    const resumen = `${lista.length} ejercicio${lista.length === 1 ? "" : "s"}${esHoy && hechos ? ` · ✔ ${hechos}` : ""}`;
+    html += `<details class="grupo" data-clave="${esc(clave)}"${estado.abiertos.has(clave) ? " open" : ""}>
+      <summary><span class="grupo-nombre">${esc(grupo)}</span><span class="grupo-info">${resumen}</span></summary>
+      <div class="grupo-cuerpo">`;
     html += lista.length
       ? lista.map(tarjetaEjercicio).join("")
       : `<p class="nota">Aún no hay ejercicios para este grupo. Añádelos en la pestaña Plan.</p>`;
-    html += `</section>`;
+    html += `</div></details>`;
   }
   return html;
 }
@@ -314,10 +322,6 @@ function vistaProgreso() {
 
   let html = `<div class="controles">
     <label>Ejercicio<select id="sel-ejercicio">${opciones}</select></label>
-    <div class="segmentado" role="group" aria-label="Qué medir">
-      <button type="button" data-accion="metrica" data-metrica="peso" class="${estado.metrica === "peso" ? "activo" : ""}">Peso máximo</button>
-      <button type="button" data-accion="metrica" data-metrica="volumen" class="${estado.metrica === "volumen" ? "activo" : ""}">Volumen total</button>
-    </div>
   </div>`;
 
   const sesiones = sesionesDe(registrosDe(sel.id));
@@ -325,8 +329,8 @@ function vistaProgreso() {
     return html + `<p class="vacio">Aún no hay registros de «${esc(sel.nombre)}».<br>Guárdalos desde la pestaña Hoy.</p>`;
   }
 
-  const esPeso = estado.metrica === "peso";
-  const valores = sesiones.map((s) => (esPeso ? s.pesoMax : s.volumen));
+  // Se muestra únicamente el peso máximo de cada sesión.
+  const valores = sesiones.map((s) => s.pesoMax);
   const primero = valores[0];
   const actual = valores[valores.length - 1];
   const mejor = Math.max(...valores);
@@ -343,7 +347,7 @@ function vistaProgreso() {
       <div class="stat"><b class="${clase}">${cambio > 0 ? "+" : ""}${num(cambio)}</b><span>Cambio${esc(pct)}</span></div>
     </div>
     <div class="grafica">${dibujarGrafica(
-      sesiones.slice(-40).map((s) => ({ x: fechaCorta(s.fecha), y: esPeso ? s.pesoMax : s.volumen })), unidad)}</div>
+      sesiones.slice(-40).map((s) => ({ x: fechaCorta(s.fecha), y: s.pesoMax })), unidad)}</div>
   </section>`;
 
   html += `<section class="tarjeta"><h3>Historial</h3>${[...sesiones].reverse().map((s) => `
@@ -396,11 +400,6 @@ vista.addEventListener("click", (ev) => {
       if (confirm("¿Eliminar este registro?")) tarea(() => DB.eliminarRegistro(d.id));
       break;
 
-    case "metrica":
-      estado.metrica = d.metrica;
-      render();
-      break;
-
     case "quitar-grupo": quitarGrupo(d.grupo); break;
     case "editar-ejercicio": abrirEditor(d.id); break;
     case "borrar-ejercicio": borrarEjercicio(d.id); break;
@@ -423,6 +422,15 @@ vista.addEventListener("submit", (ev) => {
 
 /* ----- Guardar lo que se va escribiendo (para no perderlo si la vista se redibuja) ----- */
 vista.addEventListener("input", (ev) => recordarBorrador(ev.target));
+
+/* ----- Recordar qué grupos de "Hoy" están desplegados.
+   El evento "toggle" no burbujea, por eso se escucha en la fase de captura (true). ----- */
+vista.addEventListener("toggle", (ev) => {
+  const grupo = ev.target;
+  if (!grupo.matches?.("details.grupo")) return;
+  if (grupo.open) estado.abiertos.add(grupo.dataset.clave);
+  else estado.abiertos.delete(grupo.dataset.clave);
+}, true);
 
 function recordarBorrador(campo) {
   const tarjeta = campo.closest("[data-ej]");
@@ -479,7 +487,7 @@ function guardarRegistro(ejercicioId, datos) {
   // Dejamos los valores en la tarjeta: la próxima sesión casi siempre parte de ellos.
   estado.borradores[ejercicioId] = { peso: num(peso), reps: String(reps), series: String(series) };
   aviso("Guardado ✔");
-  ofrecerTemporizador(); // tras cada serie: ¿150 o 180 s de descanso?
+  ofrecerTemporizador(); // tras cada serie: ¿60 o 90 s de descanso?
 }
 
 /** Primera letra en mayúscula: "pecho" → "Pecho". */
@@ -551,13 +559,13 @@ function abrirEditor(id) {
 /* ====================================================================== */
 
 // Opciones de descanso, en segundos. Para añadir otra (p. ej. 120), agrégala aquí.
-const DURACIONES = [150, 180];
+const DURACIONES = [60, 90];
 
 const temporizador = {
   visible: false,
   estado: "elegir",   // "elegir" | "corriendo" | "pausado" | "terminado"
   total: 0,           // duración de la cuenta actual (segundos)
-  ultima: 180,         // última duración elegida (se resalta en el selector)
+  ultima: 90,         // última duración elegida (se resalta en el selector)
   finMs: 0,           // instante (en ms) en que termina, mientras corre
   restanteMs: 0,      // milisegundos que faltan cuando está en pausa
   reloj: null,        // id del setInterval
@@ -604,7 +612,7 @@ function avisarFinDescanso() {
 
 /* ----- Control de la cuenta regresiva ----- */
 
-/** Muestra el panel para elegir 150 / 180 s (se llama al guardar una serie y desde el botón ⏱). */
+/** Muestra el panel para elegir 60 / 90 s (se llama al guardar una serie y desde el botón ⏱). */
 function ofrecerTemporizador() {
   const t = temporizador;
   t.visible = true;
@@ -789,6 +797,9 @@ function arrancar() {
 
   DB.observarSesion((usuario) => {
     if (usuario) {
+      // Al iniciar sesión (o abrir la app) siempre se parte de Hoy, en el día actual.
+      estado.vista = "hoy";
+      estado.diaHoy = diaDeHoy();
       mostrarApp(usuario);
       suscribir();
       render();

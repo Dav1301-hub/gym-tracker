@@ -73,7 +73,7 @@ gh repo create gym-tracker --public --source=. --push
 # …o crea el repositorio vacío en github.com y luego:
 # git remote add origin https://github.com/TU-USUARIO/gym-tracker.git
 # git push -u origin main
-<!--  -->
+```
 
 ### 4. Publicarla con GitHub Pages
 
@@ -92,8 +92,9 @@ Cada `git push` a `main` actualiza la app automáticamente.
 ## Cómo se usa
 
 1. **Plan:** elige un día (Lun–Dom), añade los grupos musculares que entrenas (Pecho, Espalda…) y, dentro de cada grupo, sus ejercicios. Con ✎ editas un ejercicio (nombre o grupo) y con 🗑 lo eliminas. Todo se guarda al instante.
-2. **Hoy:** se abre en el día actual. Cada ejercicio muestra tu sesión anterior como referencia y trae los campos ya rellenos con tu último registro; ajusta con **−/+** (peso de 2,5 en 2,5 kg) y toca **Guardar sesión**. Lo guardado hoy aparece debajo y puede borrarse con ✕.
-3. **Progreso:** elige un ejercicio para ver la gráfica de **peso máximo** o de **volumen total** (peso × reps × series) por sesión, tus estadísticas (actual, mejor, cambio) y el historial completo.
+2. **Hoy:** la app siempre se abre aquí, en el día actual. Los ejercicios se agrupan por grupo muscular en desplegables (colapsados al inicio; el resumen muestra cuántos ejercicios hay y cuántos llevas hechos hoy con ✔). Al tocar un grupo se despliegan sus ejercicios y se mantiene abierto mientras registras. Cada ejercicio muestra tu sesión anterior como referencia y trae los campos ya rellenos con tu último registro; ajusta con **−/+** (peso de 2,5 en 2,5 kg) y toca **Guardar sesión**. Lo guardado hoy aparece debajo y puede borrarse con ✕.
+   **Temporizador de descanso:** al guardar una serie aparece un panel con **60 s** y **90 s**; toca uno para iniciar la cuenta regresiva. Puedes **pausar/reanudar** o **reiniciar** (vuelve a la duración elegida y arranca de nuevo). Al llegar a cero suena un aviso y vibra el móvil. El botón ⏱ de la barra superior lo abre en cualquier momento y ✕ lo cancela. Para cambiar o añadir duraciones, edita `DURACIONES` en `js/app.js`.
+3. **Progreso:** elige un ejercicio para ver la gráfica del **peso máximo** de cada sesión, tus estadísticas (actual, mejor, cambio) y el historial completo.
 
 ## Notas
 

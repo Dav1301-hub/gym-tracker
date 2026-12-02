@@ -139,11 +139,23 @@ main { padding: 16px 16px calc(var(--tabbar) + 32px + env(safe-area-inset-bottom
 
 /* ------------------------------ Tarjetas ----------------------------- */
 
-.grupo { margin-bottom: 26px; }
-.grupo > h3 {
-  margin-bottom: 10px; color: var(--acento); font-size: 14px;
+/* Grupo muscular desplegable (Hoy). <summary> mide ≥60px para tocarlo cómodo con el pulgar. */
+.grupo { margin-bottom: 10px; background: var(--s1); border: 1px solid var(--linea); border-radius: 18px; }
+.grupo > summary {
+  display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 0 16px;
+  list-style: none; cursor: pointer; border-radius: 18px;
+}
+.grupo > summary::-webkit-details-marker { display: none; }          /* quita el triángulo nativo (Safari) */
+.grupo > summary::after { content: "▾"; color: var(--muted); font-size: 18px; transition: transform 0.2s; }
+.grupo[open] > summary::after { transform: rotate(180deg); }
+.grupo-nombre {
+  flex: 1; color: var(--acento); font-size: 15px; font-weight: 700;
   text-transform: uppercase; letter-spacing: 0.08em;
 }
+.grupo-info { color: var(--muted); font-size: 13px; }
+.grupo-cuerpo { padding: 0 10px 2px; }
+.grupo-cuerpo > .nota { padding: 0 6px 12px; }
+.grupo-cuerpo .ej { background: var(--bg); }                           /* tarjeta de ejercicio un tono más oscura que el grupo */
 
 .tarjeta, .ej {
   background: var(--s1); border: 1px solid var(--linea);
@@ -194,9 +206,6 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 /* ------------------------------ Progreso ----------------------------- */
 
 .controles { display: grid; gap: 12px; margin-bottom: 16px; }
-.segmentado { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.segmentado button { background: var(--s1); border: 1px solid var(--linea); }
-.segmentado button.activo { background: var(--acento); color: var(--acento-txt); border-color: var(--acento); font-weight: 700; }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
 .stat { padding: 12px 10px; border-radius: var(--radio); background: var(--s2); text-align: center; }
