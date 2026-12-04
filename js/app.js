@@ -71,8 +71,11 @@ const fechaLarga = (iso) => aFecha(iso).toLocaleDateString("es", { weekday: "sho
 /** Número sin ceros sobrantes (62.50 → "62.5"). */
 const num = (n) => String(Math.round(Number(n) * 100) / 100);
 
+/** Número seguro para mostrar: "—" si el dato falta o no es numérico (registros antiguos o incompletos). */
+const dato = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "—" : num(v));
+
 /** Texto de un registro: "60 kg × 8 reps × 3 series". */
-const textoRegistro = (r) => `${num(r.peso)} kg × ${num(r.reps)} reps × ${num(r.series)} series`;
+const textoRegistro = (r) => `${dato(r.peso)} kg × ${dato(r.reps)} reps × ${dato(r.series)} series`;
 
 /* ====================================================================== */
 /*  Estado                                                                */
@@ -82,7 +85,7 @@ const estado = {
   vista: "hoy",                 // "hoy" | "plan" | "progreso"
   diaHoy: diaDeHoy(),           // día mostrado en la vista Hoy
   diaPlan: diaDeHoy(),          // día mostrado en la vista Plan
-  ejercicioProgreso: null,      // ejercicio elegido en Progreso
+  abiertosProg: new Set(),      // desplegables abiertos en Progreso: "g:<grupo>" y "e:<grupo>|<ejercicio>"
   abiertos: new Set(),          // grupos desplegados en Hoy, como "dia|grupo" (por defecto todos colapsados)
   // Datos que llegan de Firestore:
   planes: {},                   // { lunes: { grupos: [...] }, … }
@@ -237,12 +240,12 @@ function tarjetaEjercicio(e) {
   const registros = registrosDe(e.id);
   const hoy = fechaISO();
   const ultimo = registros[registros.length - 1];                          // el más reciente (para rellenar los campos)
-  const anterior = [...registros].reverse().find((r) => r.fecha < hoy);    // última sesión ANTERIOR a hoy (referencia)
+  const anterior = [...registros].reverse().find((r) => (fechaDeRegistro(r) ?? "9999") < hoy);    // última sesión ANTERIOR a hoy (referencia)
   const deHoy = registros.filter((r) => r.fecha === hoy);
   const borrador = estado.borradores[e.id] ?? {};
 
   // Prioridad: lo que el usuario estaba escribiendo > último registro > valor por defecto.
-  const valor = (campo, defecto) => borrador[campo] ?? (ultimo ? num(ultimo[campo]) : defecto);
+  const valor = (campo, defecto) => borrador[campo] ?? (dato(ultimo?.[campo]) !== "—" ? num(ultimo[campo]) : defecto);
 
   return `
   <form class="ej" data-form="registro" data-ej="${e.id}" autocomplete="off">
@@ -250,7 +253,7 @@ function tarjetaEjercicio(e) {
       <h4>${esc(e.nombre)}</h4>
       <button type="button" data-accion="ir-progreso" data-id="${e.id}" aria-label="Ver progreso de ${esc(e.nombre)}">📈</button>
     </div>
-    <p class="ultima">${anterior ? `Anterior (${fechaCorta(anterior.fecha)}): ${textoRegistro(anterior)}` : "Sin sesiones anteriores"}</p>
+    <p class="ultima">${anterior ? `Anterior (${fechaCorta(fechaDeRegistro(anterior))}): ${textoRegistro(anterior)}` : "Sin sesiones anteriores"}</p>
     <div class="campos">
       ${campoNumerico({ nombre: "peso", etiqueta: "Peso (kg)", valor: valor("peso", ""), paso: 2.5, min: 0, decimal: true })}
       ${campoNumerico({ nombre: "reps", etiqueta: "Repeticiones", valor: valor("reps", POR_DEFECTO.reps), paso: 1, min: 1 })}
@@ -303,59 +306,116 @@ function vistaPlan() {
   return html;
 }
 
-/* --------------------------- Vista: PROGRESO ------------------------- */
+/* --------------------------- Vista: PROGRESO -------------------------
+   Estructura: GRUPO MUSCULAR (acordeón) → EJERCICIO (acordeón) → gráfica e historial.
+   No se separa por día: si el mismo ejercicio (mismo grupo y mismo nombre) está en varios
+   días de la semana, sus registros se consolidan en una sola fila.
+   Métrica: peso máximo de cada sesión. Avance = peso actual − peso inicial (kg y %).
+   Los datos antiguos o incompletos de Firestore se ignoran/sustituyen sin romper la vista. */
+
+/** Texto sin mayúsculas ni tildes, para tratar "Tríceps" y "triceps" como el mismo grupo. */
+const normalizar = (t) => String(t ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+/** Etiquetas seguras: un ejercicio sin grupo o sin nombre no rompe nada. */
+const etiquetaGrupo = (e) => String(e.grupo ?? "").trim() || "Sin grupo";
+const etiquetaNombre = (e) => String(e.nombre ?? "").trim() || "Sin nombre";
+const claveGrupo = (e) => `g:${normalizar(etiquetaGrupo(e))}`;
+const claveEjercicio = (e) => `e:${normalizar(etiquetaGrupo(e))}|${normalizar(etiquetaNombre(e))}`;
+
+/** Fecha AAAA-MM-DD de un registro; si falta o es inválida usa el sello de tiempo `ts`; si no hay ninguna → null. */
+function fechaDeRegistro(r) {
+  if (typeof r.fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.fecha)) return r.fecha;
+  return Number.isFinite(r.ts) ? fechaISO(new Date(r.ts)) : null;
+}
+
+/** Registros utilizables de un conjunto de ejercicios: con peso numérico ≥ 0 y fecha válida. El resto se descarta. */
+function registrosValidos(ids) {
+  const salida = [];
+  for (const r of estado.registros) {
+    if (!ids.has(r.ejercicioId)) continue;
+    const peso = Number(r.peso);
+    const fecha = fechaDeRegistro(r);
+    if (r.peso == null || r.peso === "" || !Number.isFinite(peso) || peso < 0 || !fecha) continue;
+    salida.push({ ...r, peso, fecha });
+  }
+  return salida;
+}
+
+/** Agrupa todos los ejercicios por grupo muscular (ignorando el día) y consolida los repetidos. */
+function gruposProgreso() {
+  const grupos = new Map(); // clave de grupo → { clave, etiqueta, ejercicios: Map(clave → { clave, nombre, ids }) }
+  for (const e of estado.ejercicios) {
+    const gClave = claveGrupo(e);
+    const g = grupos.get(gClave) ?? { clave: gClave, etiqueta: etiquetaGrupo(e), ejercicios: new Map() };
+    const eClave = claveEjercicio(e);
+    const ex = g.ejercicios.get(eClave) ?? { clave: eClave, nombre: etiquetaNombre(e), ids: new Set() };
+    ex.ids.add(e.id);
+    g.ejercicios.set(eClave, ex);
+    grupos.set(gClave, g);
+  }
+  return [...grupos.values()].sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, "es"));
+}
 
 function vistaProgreso() {
-  // Todos los ejercicios, ordenados por día de la semana.
-  const todos = DIAS.flatMap((d) => estado.ejercicios.filter((e) => e.dia === d.id));
-  if (!todos.length) {
+  const grupos = gruposProgreso();
+  if (!grupos.length) {
     return vacio("Cuando crees ejercicios y registres sesiones, verás aquí tu progresión.", "Ir al plan", "plan");
   }
-  const sel = todos.find((e) => e.id === estado.ejercicioProgreso) ?? todos[0];
+  return `<p class="nota">Peso máximo de cada sesión. Avance = peso actual − peso inicial.</p>`
+    + grupos.map(htmlGrupoProgreso).join("");
+}
 
-  const opciones = DIAS.map((d) => {
-    const delDia = todos.filter((e) => e.dia === d.id);
-    if (!delDia.length) return "";
-    return `<optgroup label="${d.nombre}">${delDia.map((e) =>
-      `<option value="${e.id}"${e.id === sel.id ? " selected" : ""}>${esc(e.grupo)} · ${esc(e.nombre)}</option>`).join("")}</optgroup>`;
-  }).join("");
+function htmlGrupoProgreso(g) {
+  const lista = [...g.ejercicios.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  return `<details class="grupo" data-prog="1" data-clave="${esc(g.clave)}"${estado.abiertosProg.has(g.clave) ? " open" : ""}>
+    <summary><span class="grupo-nombre">${esc(g.etiqueta)}</span>
+      <span class="grupo-info">${lista.length} ejercicio${lista.length === 1 ? "" : "s"}</span></summary>
+    <div class="grupo-cuerpo">${lista.map(htmlEjercicioProgreso).join("")}</div>
+  </details>`;
+}
 
-  let html = `<div class="controles">
-    <label>Ejercicio<select id="sel-ejercicio">${opciones}</select></label>
-  </div>`;
-
-  const sesiones = sesionesDe(registrosDe(sel.id));
+function htmlEjercicioProgreso(ex) {
+  const sesiones = sesionesDe(registrosValidos(ex.ids));
   if (!sesiones.length) {
-    return html + `<p class="vacio">Aún no hay registros de «${esc(sel.nombre)}».<br>Guárdalos desde la pestaña Hoy.</p>`;
+    return `<div class="ep-vacio"><span class="ep-nombre">${esc(ex.nombre)}</span><span class="ep-sub">Sin registros todavía</span></div>`;
   }
 
-  // Se muestra únicamente el peso máximo de cada sesión.
-  const valores = sesiones.map((s) => s.pesoMax);
-  const primero = valores[0];
-  const actual = valores[valores.length - 1];
-  const mejor = Math.max(...valores);
-  const cambio = actual - primero;
-  const pct = primero > 0 ? ` (${cambio >= 0 ? "+" : ""}${Math.round((cambio / primero) * 100)} %)` : "";
-  const clase = cambio > 0 ? "sube" : cambio < 0 ? "baja" : "";
-  const unidad = "kg";
+  const inicial = sesiones[0].pesoMax;                         // peso máximo de la primera sesión
+  const actual = sesiones[sesiones.length - 1].pesoMax;        // peso máximo de la última sesión
+  const maximo = Math.max(...sesiones.map((s) => s.pesoMax));  // récord histórico
+  const dif = actual - inicial;
+  const pct = inicial > 0 ? ` · ${dif > 0 ? "+" : ""}${Math.round((dif / inicial) * 100)} %` : "";
+  const clase = dif > 0 ? "sube" : dif < 0 ? "baja" : "";
+  const delta = sesiones.length < 2 ? "1ª sesión" : `${dif > 0 ? "+" : ""}${num(dif)} kg${pct}`;
+  const n = sesiones.length;
 
-  html += `<section class="tarjeta">
-    <h3>${esc(sel.nombre)} · ${sesiones.length} ${sesiones.length === 1 ? "sesión" : "sesiones"}</h3>
-    <div class="stats">
-      <div class="stat"><b>${num(actual)}</b><span>Actual (${unidad})</span></div>
-      <div class="stat"><b>${num(mejor)}</b><span>Mejor (${unidad})</span></div>
-      <div class="stat"><b class="${clase}">${cambio > 0 ? "+" : ""}${num(cambio)}</b><span>Cambio${esc(pct)}</span></div>
+  return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
+    <summary><span class="ep-txt">
+      <span class="ep-linea"><span class="ep-nombre">${esc(ex.nombre)}</span><b class="ep-delta ${clase}">${delta}</b></span>
+      <span class="ep-sub">${num(inicial)} → ${num(actual)} kg · máx. ${num(maximo)} kg · ${n} ${n === 1 ? "sesión" : "sesiones"}</span>
+    </span></summary>
+    <div class="ep-cuerpo">
+      <div class="stats">
+        <div class="stat"><b>${num(inicial)}</b><span>Inicial (kg)</span></div>
+        <div class="stat"><b>${num(actual)}</b><span>Actual (kg)</span></div>
+        <div class="stat"><b>${num(maximo)}</b><span>Máximo (kg)</span></div>
+      </div>
+      <div class="grafica">${dibujarGrafica(sesiones.slice(-40).map((s) => ({ x: fechaCorta(s.fecha), y: s.pesoMax })), "kg")}</div>
+      ${[...sesiones].reverse().map((s) => `
+      <div class="sesion"><h4>${fechaLarga(s.fecha)}</h4><ul>${s.registros.map((r) => `
+        <li><span>${textoRegistro(r)}</span>
+          <button type="button" data-accion="borrar-registro" data-id="${esc(r.id)}" aria-label="Eliminar este registro">✕</button></li>`).join("")}</ul></div>`).join("")}
     </div>
-    <div class="grafica">${dibujarGrafica(
-      sesiones.slice(-40).map((s) => ({ x: fechaCorta(s.fecha), y: s.pesoMax })), unidad)}</div>
-  </section>`;
+  </details>`;
+}
 
-  html += `<section class="tarjeta"><h3>Historial</h3>${[...sesiones].reverse().map((s) => `
-    <div class="sesion"><h4>${fechaLarga(s.fecha)}</h4><ul>${s.registros.map((r) => `
-      <li><span>${textoRegistro(r)}</span>
-        <button type="button" data-accion="borrar-registro" data-id="${r.id}" aria-label="Eliminar este registro">✕</button></li>`).join("")}</ul></div>`).join("")}
-  </section>`;
-  return html;
+/** Botón 📈 de una tarjeta de Hoy: abre en Progreso el grupo y el ejercicio correspondientes y se coloca sobre él. */
+function abrirEnProgreso(id) {
+  const e = estado.ejercicios.find((x) => x.id === id);
+  if (!e) return;
+  estado.abiertosProg.add(claveGrupo(e));
+  estado.abiertosProg.add(claveEjercicio(e));
+  estado.foco = `details[data-clave="${claveEjercicio(e).replace(/["\\]/g, "\\$&")}"] > summary`;
 }
 
 /* ====================================================================== */
@@ -383,7 +443,7 @@ vista.addEventListener("click", (ev) => {
       break;
 
     case "ir-progreso": // icono 📈 de una tarjeta de Hoy
-      estado.ejercicioProgreso = d.id;
+      abrirEnProgreso(d.id);
       irA("progreso");
       break;
 
@@ -426,10 +486,13 @@ vista.addEventListener("input", (ev) => recordarBorrador(ev.target));
 /* ----- Recordar qué grupos de "Hoy" están desplegados.
    El evento "toggle" no burbujea, por eso se escucha en la fase de captura (true). ----- */
 vista.addEventListener("toggle", (ev) => {
-  const grupo = ev.target;
-  if (!grupo.matches?.("details.grupo")) return;
-  if (grupo.open) estado.abiertos.add(grupo.dataset.clave);
-  else estado.abiertos.delete(grupo.dataset.clave);
+  const el = ev.target;
+  const conjunto = el.matches?.("details[data-prog]") ? estado.abiertosProg   // Progreso (grupo o ejercicio)
+    : el.matches?.("details.grupo") ? estado.abiertos                          // Hoy (grupo)
+    : null;
+  if (!conjunto) return;
+  if (el.open) conjunto.add(el.dataset.clave);
+  else conjunto.delete(el.dataset.clave);
 }, true);
 
 function recordarBorrador(campo) {
@@ -441,14 +504,6 @@ function recordarBorrador(campo) {
 /* ----- Al tocar un campo numérico, se selecciona su contenido para sobrescribir rápido ----- */
 vista.addEventListener("focusin", (ev) => {
   if (ev.target.matches('input[type="number"]')) ev.target.select();
-});
-
-/* ----- Selector de ejercicio en Progreso ----- */
-vista.addEventListener("change", (ev) => {
-  if (ev.target.id === "sel-ejercicio") {
-    estado.ejercicioProgreso = ev.target.value;
-    render();
-  }
 });
 
 /* ----- Ventana de edición ----- */
@@ -753,7 +808,7 @@ function suscribir() {
     }, alFallar),
 
     DB.observar("registros", (docs) => {
-      estado.registros = docs.sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.ts ?? 0) - (b.ts ?? 0));
+      estado.registros = docs.sort((a, b) => String(a.fecha ?? "").localeCompare(String(b.fecha ?? "")) || (a.ts ?? 0) - (b.ts ?? 0));
       estado.listo.registros = true;
       render();
     }, alFallar),

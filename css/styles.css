@@ -157,6 +157,22 @@ main { padding: 16px 16px calc(var(--tabbar) + 32px + env(safe-area-inset-bottom
 .grupo-cuerpo > .nota { padding: 0 6px 12px; }
 .grupo-cuerpo .ej { background: var(--bg); }                           /* tarjeta de ejercicio un tono más oscura que el grupo */
 
+/* Progreso: cada ejercicio es un desplegable dentro de su grupo muscular (los grupos reutilizan .grupo) */
+.ej-prog, .ep-vacio { margin-bottom: 8px; background: var(--bg); border: 1px solid var(--linea); border-radius: 14px; }
+.ej-prog > summary { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 10px 14px; list-style: none; cursor: pointer; border-radius: 14px; }
+.ej-prog > summary::-webkit-details-marker { display: none; }
+.ej-prog > summary::after { content: "▾"; color: var(--muted); font-size: 18px; transition: transform 0.2s; }
+.ej-prog[open] > summary::after { transform: rotate(180deg); }
+.ep-txt { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ep-linea { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ep-nombre { font-weight: 600; overflow-wrap: anywhere; }
+.ep-delta { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ep-delta.sube { color: var(--ok); }
+.ep-delta.baja { color: var(--peligro); }
+.ep-sub { color: var(--muted); font-size: 13px; }
+.ep-vacio { display: grid; gap: 2px; padding: 12px 14px; }
+.ep-cuerpo { padding: 4px 14px 14px; }
+
 .tarjeta, .ej {
   background: var(--s1); border: 1px solid var(--linea);
   border-radius: 18px; padding: 16px; margin-bottom: 14px;
