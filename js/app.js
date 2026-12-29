@@ -54,9 +54,8 @@ function guardarDuraciones(arr) {
 
 /** Orden personalizado de los grupos en Progreso (claves "g:pecho", etc.). Se sincroniza vía Firestore. */
 let ordenProgreso = [];
-/** Orden personalizado de los ejercicios dentro de cada grupo en Progreso. */
 let ordenEjerciciosProgreso = {};
-let modoOrdenProgreso = false;
+let modoEdicionProgreso = false;
 let migradoOrdenProgreso = false;
 /* ====================================================================== */
 /*  Utilidades                                                            */
@@ -197,6 +196,15 @@ function pintar() {
   }
   const vistas = { hoy: vistaHoy, plan: vistaPlan, progreso: vistaProgreso, salud: vistaSalud };
   vista.innerHTML = vistas[estado.vista]();
+
+    const fab = $("#btn-editar-progreso");
+  if (fab) {
+    const enProgreso = estado.vista === "progreso";
+    fab.hidden = !enProgreso;
+    fab.classList.toggle("activo", modoEdicionProgreso);
+    fab.textContent = modoEdicionProgreso ? "✔" : "✎";
+  }
+  document.body.classList.toggle("modo-edicion-progreso", modoEdicionProgreso && estado.vista === "progreso");
 
   if (estado.foco) {
     $(estado.foco)?.focus();
@@ -423,9 +431,9 @@ function vistaProgreso() {
   if (!grupos.length) {
     return vacio("Cuando crees ejercicios y registres sesiones, verás aquí tu progresión.", "Ir al plan", "plan");
   }
-  const barra = modoOrdenProgreso
+  const barra = modoEdicionProgreso
     ? `<div class="orden-barra">
-        <span>Ordenando grupos: usa ▲▼</span>
+        <span>Edición: desliza ↑↓ para ordenar · ←→ sobre un ejercicio para borrar sus registros</span>
         <button type="button" class="primario chico" data-accion="orden-listo">Listo</button>
       </div>`
     : "";
@@ -524,29 +532,47 @@ function calcularMasa(datos) {
 
 function htmlGrupoProgreso(g) {
   const lista = ordenarEjerciciosDeGrupo(g);
+  const botonesOrden = modoEdicionProgreso
+    ? `<span class="orden-botones">
+        <button type="button" class="icono" data-accion="mover-grupo" data-grupo="${esc(g.clave)}" data-dir="-1" aria-label="Subir ${esc(g.etiqueta)}">▲</button>
+        <button type="button" class="icono" data-accion="mover-grupo" data-grupo="${esc(g.clave)}" data-dir="1" aria-label="Bajar ${esc(g.etiqueta)}">▼</button>
+      </span>`
+    : "";
   return `<details class="grupo" data-prog="1" data-clave="${esc(g.clave)}"${estado.abiertosProg.has(g.clave) ? " open" : ""}>
     <summary><span class="grupo-nombre">${esc(g.etiqueta)}</span>
-      <span class="grupo-info">${lista.length} ejercicio${lista.length === 1 ? "" : "s"}</span></summary>
+      <span class="grupo-info">${lista.length} ejercicio${lista.length === 1 ? "" : "s"}</span>${botonesOrden}</summary>
     <div class="grupo-cuerpo">${lista.map((ex) => htmlEjercicioProgreso(ex, g.clave)).join("")}</div>
   </details>`;
 }
 
 function htmlEjercicioProgreso(ex, grupoClave = "") {
+  const botonesOrden = modoEdicionProgreso && grupoClave
+    ? `<span class="orden-botones">
+        <button type="button" class="icono" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ex.clave)}" data-dir="-1" aria-label="Subir ${esc(ex.nombre)}">▲</button>
+        <button type="button" class="icono" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ex.clave)}" data-dir="1" aria-label="Bajar ${esc(ex.nombre)}">▼</button>
+      </span>`
+    : "";
+
   const sesiones = sesionesDe(registrosValidos(ex.ids));
   if (!sesiones.length) {
-    return `<div class="ep-vacio"><span class="ep-nombre">${esc(ex.nombre)}</span><span class="ep-sub">Sin registros todavía</span></div>`;
+    return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}" data-grupo="${esc(grupoClave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
+      <summary><span class="ep-txt">
+        <span class="ep-linea"><span class="ep-nombre">${esc(ex.nombre)}</span></span>
+        <span class="ep-sub">Sin registros todavía</span>
+      </span>${botonesOrden}</summary>
+      <div class="ep-cuerpo"><p class="nota">Aún no hay registros para este ejercicio.</p></div>
+    </details>`;
   }
 
-  const inicial = sesiones[0].pesoMax;                         // peso máximo de la primera sesión
-  const actual = sesiones[sesiones.length - 1].pesoMax;        // peso máximo de la última sesión
-  const maximo = Math.max(...sesiones.map((s) => s.pesoMax));  // récord histórico
+  const inicial = sesiones[0].pesoMax;
+  const actual = sesiones[sesiones.length - 1].pesoMax;
+  const maximo = Math.max(...sesiones.map((s) => s.pesoMax));
   const dif = actual - inicial;
   const pct = inicial > 0 ? ` · ${dif > 0 ? "+" : ""}${Math.round((dif / inicial) * 100)} %` : "";
   const clase = dif > 0 ? "sube" : dif < 0 ? "baja" : "";
   const delta = sesiones.length < 2 ? "1ª sesión" : `${dif > 0 ? "+" : ""}${num(dif)} kg${pct}`;
   const n = sesiones.length;
 
-    // Meta: buscar en cualquiera de los ejercicios consolidados
   let meta = null;
   for (const id of ex.ids) {
     const exDoc = estado.ejercicios.find((x) => x.id === id);
@@ -555,11 +581,11 @@ function htmlEjercicioProgreso(ex, grupoClave = "") {
   const metaPct = meta > 0 ? Math.min(100, Math.round((actual / meta) * 100)) : 0;
   const metaSub = meta != null ? ` · meta ${num(meta)} kg (${metaPct}%)` : "";
 
-    return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}" data-grupo="${esc(grupoClave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
+  return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}" data-grupo="${esc(grupoClave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
     <summary><span class="ep-txt">
       <span class="ep-linea"><span class="ep-nombre">${esc(ex.nombre)}</span><b class="ep-delta ${clase}">${delta}</b></span>
       <span class="ep-sub">${num(inicial)} → ${num(actual)} kg · máx. ${num(maximo)} kg · ${n} ${n === 1 ? "sesión" : "sesiones"}${metaSub}</span>
-    </span></summary>
+    </span>${botonesOrden}</summary>
     <div class="ep-cuerpo">
       <div class="stats">
         <div class="stat"><b>${num(inicial)}</b><span>Inicial (kg)</span></div>
@@ -640,8 +666,14 @@ vista.addEventListener("click", (ev) => {
       moverGrupoProgreso(d.grupo, Number(d.dir));
       break;
 
+    case "mover-ejercicio":
+      ev.preventDefault();
+      ev.stopPropagation();
+      moverEjercicioProgreso(d.grupo, d.ejercicio, Number(d.dir));
+      break;
+
     case "orden-listo":
-      modoOrdenProgreso = false;
+      modoEdicionProgreso = false;
       render();
       break;
   }
@@ -658,26 +690,6 @@ function moverGrupoProgreso(clave, dir) {
   render();
 }
 
-function abrirAccionesEjercicio(grupoClave, ejercicioClave) {
-  const g = gruposProgreso().find((x) => x.clave === grupoClave);
-  const ex = g?.ejercicios.get(ejercicioClave);
-  if (!g || !ex) return;
-
-  modal.innerHTML = `
-    <form class="modal-form" data-form="acciones-ejercicio">
-      <h3>${esc(ex.nombre)}</h3>
-      <p class="nota">${esc(g.etiqueta)}</p>
-      <div class="fila-botones">
-        <button type="button" class="sec" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}" data-dir="-1">▲ Subir</button>
-        <button type="button" class="sec" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}" data-dir="1">▼ Bajar</button>
-      </div>
-      <div class="fila-botones">
-        <button type="button" class="sec" data-accion="borrar-ejercicio-progreso" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}">🗑 Eliminar</button>
-        <button type="button" class="sec" data-accion="cerrar-modal">Cancelar</button>
-      </div>
-    </form>`;
-  modal.showModal();
-}
 
 function moverEjercicioProgreso(grupoClave, ejercicioClave, dir) {
   const g = gruposProgreso().find((x) => x.clave === grupoClave);
@@ -695,33 +707,86 @@ function moverEjercicioProgreso(grupoClave, ejercicioClave, dir) {
   aviso("Orden actualizado");
 }
 
-function borrarEjercicioProgreso(grupoClave, ejercicioClave) {
+function confirmarBorrarRegistrosEjercicio(grupoClave, ejercicioClave) {
   const g = gruposProgreso().find((x) => x.clave === grupoClave);
   const ex = g?.ejercicios.get(ejercicioClave);
   if (!g || !ex) return;
 
-  const totalRegs = [...ex.ids].reduce((n, id) => n + registrosDe(id).length, 0);
-  const texto = `¿Eliminar «${ex.nombre}»? Se borrarán ${ex.ids.size} ejercicio(s) y ${totalRegs} registro(s).`;
+  const regs = [...ex.ids].flatMap((id) => registrosDe(id));
+  if (!regs.length) return aviso("No hay registros para borrar", "error");
+
+  const texto = `¿Borrar todos los registros de «${ex.nombre}»? Se eliminarán ${regs.length} registro(s) y su progreso volverá a cero. El ejercicio se mantiene en tu plan.`;
   if (!confirm(texto)) return;
 
-  [...ex.ids].forEach((id) => tarea(() => DB.eliminarEjercicio(id)));
-
-  if (Array.isArray(ordenEjerciciosProgreso[grupoClave])) {
-    const nuevo = ordenEjerciciosProgreso[grupoClave].filter((k) => k !== ejercicioClave);
-    ordenEjerciciosProgreso = { ...ordenEjerciciosProgreso, [grupoClave]: nuevo };
-    tarea(() => DB.guardarOrdenEjerciciosProgreso(ordenEjerciciosProgreso));
-  }
-  render();
+  regs.forEach((r) => tarea(() => DB.eliminarRegistro(r.id)));
+  aviso("Registros eliminados");
 }
 
-/* Pulsación larga (5 s) en Progreso:
-   - sobre un grupo muscular → activa/desactiva el modo orden de grupos (▲▼).
-   - sobre un ejercicio → abre modal para subir/bajar o eliminar ese ejercicio. */
-let timerPulsacion = null;
-let objetivoPulsacion = null;
-let tipoPulsacion = null; // "grupo" | "ejercicio"
-let inicioPulsacion = null;
+/* Gestos en Progreso (solo en modo edición):
+   - deslizar ↑/↓ sobre un grupo o ejercicio → moverlo una posición.
+   - deslizar ←/→ sobre un ejercicio → borrar todos sus registros (con confirmación). */
+let gestoProgreso = null;
 let suprimirClickProgreso = false;
+
+vista.addEventListener("pointerdown", (ev) => {
+  if (estado.vista !== "progreso" || !modoEdicionProgreso) return;
+  if (ev.target.closest("button")) return;
+
+  const ejSummary = ev.target.closest("details.ej-prog[data-prog] > summary");
+  const grpSummary = ejSummary ? null : ev.target.closest("details.grupo[data-prog] > summary");
+  const summary = ejSummary || grpSummary;
+  if (!summary) return;
+
+  const det = summary.closest("details");
+  gestoProgreso = {
+    tipo: ejSummary ? "ejercicio" : "grupo",
+    clave: det.dataset.clave,
+    grupoClave: ejSummary ? det.dataset.grupo : null,
+    x: ev.clientX,
+    y: ev.clientY,
+  };
+  try { summary.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+});
+
+vista.addEventListener("pointerup", (ev) => {
+  if (!gestoProgreso) return;
+  const { tipo, clave, grupoClave, x, y } = gestoProgreso;
+  gestoProgreso = null;
+  const dx = ev.clientX - x;
+  const dy = ev.clientY - y;
+  const marcarSuprimir = () => {
+    suprimirClickProgreso = true;
+    setTimeout(() => { suprimirClickProgreso = false; }, 300);
+  };
+
+  if (tipo === "ejercicio") {
+    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) >= 60) {
+      marcarSuprimir();
+      confirmarBorrarRegistrosEjercicio(grupoClave, clave);
+    } else if (Math.abs(dy) >= 40) {
+      marcarSuprimir();
+      moverEjercicioProgreso(grupoClave, clave, dy < 0 ? -1 : 1);
+    }
+  } else if (tipo === "grupo") {
+    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) >= 60) {
+      return; // horizontal sobre un grupo: sin acción
+    }
+    if (Math.abs(dy) >= 40) {
+      marcarSuprimir();
+      moverGrupoProgreso(clave, dy < 0 ? -1 : 1);
+    }
+  }
+});
+
+vista.addEventListener("pointercancel", () => { gestoProgreso = null; });
+
+/* Evita que al soltar tras un gesto se despliegue/colapse el grupo o ejercicio */
+vista.addEventListener("click", (ev) => {
+  if (suprimirClickProgreso && ev.target.closest("details[data-prog] > summary")) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+}, true);
 
 vista.addEventListener("pointerdown", (ev) => {
   if (estado.vista !== "progreso") return;
@@ -834,21 +899,6 @@ vista.addEventListener("focusin", (ev) => {
 modal.addEventListener("click", (ev) => {
   if (ev.target === modal || ev.target.closest("[data-accion='cerrar-modal']")) {
     modal.close();
-    return;
-  }
-
-  const boton = ev.target.closest("[data-accion]");
-  if (!boton) return;
-  const d = boton.dataset;
-
-  if (d.accion === "mover-ejercicio") {
-    ev.preventDefault();
-    moverEjercicioProgreso(d.grupo, d.ejercicio, Number(d.dir));
-    modal.close();
-  } else if (d.accion === "borrar-ejercicio-progreso") {
-    ev.preventDefault();
-    borrarEjercicioProgreso(d.grupo, d.ejercicio);
-    modal.close();
   }
 });
 
@@ -910,7 +960,7 @@ modal.addEventListener("submit", (ev) => {
 /* ====================================================================== */
 
 function irA(destino) {
-  if (destino !== "progreso") modoOrdenProgreso = false;
+    if (destino !== "progreso") modoEdicionProgreso = false;
   estado.vista = destino;
   render();
   window.scrollTo({ top: 0 });
@@ -1321,6 +1371,23 @@ function arrancar() {
     if (!document.hidden && temporizador.estado === "corriendo" && msRestantes() <= 0) {
       terminarTemporizador();
     }
+    if (!$("#btn-editar-progreso")) {
+    const fab = document.createElement("button");
+    fab.id = "btn-editar-progreso";
+    fab.type = "button";
+    fab.className = "fab";
+    fab.hidden = true;
+    fab.setAttribute("aria-label", "Editar orden en Progreso");
+    fab.textContent = "✎";
+    fab.addEventListener("click", () => {
+      if (estado.vista !== "progreso") return;
+      modoEdicionProgreso = !modoEdicionProgreso;
+      render();
+      aviso(modoEdicionProgreso ? "Modo edición activado" : "Modo edición desactivado");
+    });
+    $("#app").appendChild(fab);
+  }
+  
   });
   $("#btn-temporizador").addEventListener("click", ofrecerTemporizador);
   $("#temporizador").addEventListener("click", alClicTemporizador);

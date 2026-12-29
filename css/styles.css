@@ -375,3 +375,34 @@ details[data-prog] > summary {
   user-select: none;
   -webkit-touch-callout: none;
 }
+
+/* Botón flotante de edición en Progreso */
+.fab {
+  position: fixed; right: 16px; z-index: 15;
+  bottom: calc(var(--tabbar) + 16px + env(safe-area-inset-bottom));
+  width: 56px; height: 56px; border-radius: 50%;
+  background: var(--acento); color: var(--acento-txt);
+  font-size: 24px; line-height: 1; display: grid; place-items: center;
+  padding: 0; min-height: 0; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.fab.activo { background: var(--ok); color: #052e16; }
+
+/* En modo edición: gestos táctiles sobre summaries sin hacer scroll de página */
+body.modo-edicion-progreso details[data-prog] > summary {
+  touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+body.modo-edicion-progreso details[data-prog] > summary .grupo-nombre::before,
+body.modo-edicion-progreso details[data-prog] > summary .ep-nombre::before {
+  content: "≡ "; color: var(--muted);
+}
+
+@media (min-width: 900px) {
+  .fab { bottom: 24px; right: 24px; }
+}
+body.con-temporizador .fab {
+  bottom: calc(var(--tabbar) + 190px + env(safe-area-inset-bottom));
+}
+@media (min-width: 900px) {
+  body.con-temporizador .fab { bottom: 200px; }
+}
