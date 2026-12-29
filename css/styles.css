@@ -336,3 +336,42 @@ body.con-temporizador #toast { bottom: calc(var(--tabbar) + 190px + env(safe-are
   body.con-temporizador main { padding-bottom: 190px; }
   body.con-temporizador #toast { bottom: 170px; }
 }
+
+/* ------------------------------ Salud -------------------------------- */
+
+.salud-info { display: grid; gap: 10px; margin-bottom: 14px; color: var(--muted); font-size: 14px; }
+.salud-info p { margin: 0; }
+.salud-info b { color: var(--txt); }
+.salud-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.salud-tab { border: 1px solid var(--linea); background: var(--s2); font-size: 14px; }
+.salud-tab.activo { background: var(--acento); color: var(--acento-txt); border-color: var(--acento); font-weight: 700; }
+.salud-form { display: grid; gap: 12px; margin-bottom: 14px; }
+.salud-resultado { padding: 16px; border-radius: var(--radio); background: var(--s2); text-align: center; }
+.salud-resultado .etiqueta { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.salud-resultado .valor { font-size: 38px; font-weight: 800; color: var(--acento); line-height: 1.1; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.salud-resultado .rango { font-size: 14px; color: var(--txt); }
+
+/* Meta por ejercicio */
+.ep-meta { color: var(--acento); }
+.meta-barra { height: 6px; border-radius: 99px; background: var(--s2); overflow: hidden; margin-bottom: 10px; }
+.meta-barra span { display: block; height: 100%; background: var(--acento); }
+.meta-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; background: var(--s2); color: var(--acento); font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+/* Botón "Personalizar" del temporizador */
+.temporizador [data-tmp="editar-duraciones"] { width: 100%; margin-top: 6px; }
+
+.orden-barra {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; margin-bottom: 12px;
+  border: 1px solid var(--acento); border-radius: var(--radio);
+  background: var(--s1); font-size: 14px;
+}
+.orden-botones { display: flex; gap: 4px; }
+.orden-botones button { min-height: 40px; min-width: 40px; padding: 0; background: var(--s2); }
+
+/* Evita selección de texto/menú contextual al mantener pulsado en móvil */
+details[data-prog] > summary {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}

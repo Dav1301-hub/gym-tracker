@@ -35,8 +35,29 @@ const GRUPOS_SUGERIDOS = [
 ];
 
 // Valores iniciales de un ejercicio que aún no tiene historial.
-const POR_DEFECTO = { reps: "10", series: "3" };
+const POR_DEFECTO = { reps: "8", series: "2" };
 
+/** Duraciones de descanso personalizables (persisten en localStorage). */
+let duraciones = (() => {
+  try {
+    const raw = localStorage.getItem("duraciones");
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr) && arr.length && arr.every((n) => Number.isFinite(n) && n > 0)) return arr;
+    }
+  } catch { /* sin localStorage */ }
+  return [150, 180];
+})();
+function guardarDuraciones(arr) {
+  try { localStorage.setItem("duraciones", JSON.stringify(arr)); } catch { /* sin localStorage */ }
+}
+
+/** Orden personalizado de los grupos en Progreso (claves "g:pecho", etc.). Se sincroniza vía Firestore. */
+let ordenProgreso = [];
+/** Orden personalizado de los ejercicios dentro de cada grupo en Progreso. */
+let ordenEjerciciosProgreso = {};
+let modoOrdenProgreso = false;
+let migradoOrdenProgreso = false;
 /* ====================================================================== */
 /*  Utilidades                                                            */
 /* ====================================================================== */
@@ -86,6 +107,7 @@ const estado = {
   diaHoy: diaDeHoy(),           // día mostrado en la vista Hoy
   diaPlan: diaDeHoy(),          // día mostrado en la vista Plan
   abiertosProg: new Set(),      // desplegables abiertos en Progreso: "g:<grupo>" y "e:<grupo>|<ejercicio>"
+  abiertosPlan: new Set(),   // grupos desplegados en Plan: "plan|dia|grupo"
   abiertos: new Set(),          // grupos desplegados en Hoy, como "dia|grupo" (por defecto todos colapsados)
   // Datos que llegan de Firestore:
   planes: {},                   // { lunes: { grupos: [...] }, … }
@@ -93,8 +115,15 @@ const estado = {
   registros: [],                // [{ id, ejercicioId, fecha, peso, reps, series, ts }]
   listo: { planes: false, ejercicios: false, registros: false },
   // Valores a medio escribir en las tarjetas de "Hoy" (para no perderlos al redibujar):
-  borradores: {},
-  foco: null,                   // selector del campo a enfocar tras redibujar
+    borradores: {},
+  foco: null,
+  // Calculadora de salud:
+  salud: {
+    modo: "imc",
+    peso: "", estatura: "", cintura: "", sexo: "h",
+    resultadoIMC: null,
+    resultadoMasa: null,
+  },
 };
 
 let cancelarSuscripciones = [];
@@ -166,7 +195,7 @@ function pintar() {
     vista.innerHTML = `<p class="vacio">Cargando tus datos…</p>`;
     return;
   }
-  const vistas = { hoy: vistaHoy, plan: vistaPlan, progreso: vistaProgreso };
+  const vistas = { hoy: vistaHoy, plan: vistaPlan, progreso: vistaProgreso, salud: vistaSalud };
   vista.innerHTML = vistas[estado.vista]();
 
   if (estado.foco) {
@@ -261,8 +290,9 @@ function tarjetaEjercicio(e) {
     </div>
     <button class="primario grande">Guardar sesión</button>
     ${deHoy.length ? `<ul class="hechos" aria-label="Registrado hoy">${deHoy.map((r) => `
-      <li><span>✔ ${textoRegistro(r)}</span>
-        <button type="button" data-accion="borrar-registro" data-id="${r.id}" aria-label="Eliminar este registro">✕</button></li>`).join("")}</ul>` : ""}
+  <li><span>✔ ${textoRegistro(r)}</span>
+    <button type="button" data-accion="editar-registro" data-id="${r.id}" aria-label="Editar este registro">✎</button>
+    <button type="button" data-accion="borrar-registro" data-id="${r.id}" aria-label="Eliminar este registro">✕</button></li>`).join("")}</ul>` : ""}
   </form>`;
 }
 
@@ -288,20 +318,26 @@ function vistaPlan() {
     </form>
   </section>`;
 
-  for (const grupo of grupos) {
+    for (const grupo of grupos) {
     const lista = ejerciciosDe(dia, grupo);
-    html += `<section class="tarjeta">
-      <h3>${esc(grupo)}</h3>
-      ${lista.length ? `<ul class="lista">${lista.map((e) => `
-        <li class="fila-ej"><span class="nombre">${esc(e.nombre)}</span>
-          <button type="button" class="icono" data-accion="editar-ejercicio" data-id="${e.id}" aria-label="Editar ${esc(e.nombre)}">✎</button>
-          <button type="button" class="icono peligro" data-accion="borrar-ejercicio" data-id="${e.id}" aria-label="Eliminar ${esc(e.nombre)}">🗑</button></li>`).join("")}</ul>`
-        : `<p class="nota">Sin ejercicios todavía.</p>`}
-      <form class="fila" data-form="ejercicio" data-grupo="${esc(grupo)}" autocomplete="off">
-        <input name="nombre" placeholder="Nuevo ejercicio (ej. Press banca)" maxlength="60" required aria-label="Nuevo ejercicio de ${esc(grupo)}">
-        <button class="primario" aria-label="Añadir ejercicio">+</button>
-      </form>
-    </section>`;
+    const clave = `plan|${dia}|${grupo}`;
+    html += `<details class="grupo" data-plan-grupo data-clave="${esc(clave)}"${estado.abiertosPlan.has(clave) ? " open" : ""}>
+      <summary>
+        <span class="grupo-nombre">${esc(grupo)}</span>
+        <span class="grupo-info">${lista.length} ejercicio${lista.length === 1 ? "" : "s"}</span>
+      </summary>
+      <div class="grupo-cuerpo">
+        ${lista.length ? `<ul class="lista">${lista.map((e) => `
+          <li class="fila-ej"><span class="nombre">${esc(e.nombre)}${e.meta != null ? ` <span class="meta-tag">🎯 ${num(e.meta)} kg</span>` : ""}</span>
+            <button type="button" class="icono" data-accion="editar-ejercicio" data-id="${e.id}" aria-label="Editar ${esc(e.nombre)}">✎</button>
+            <button type="button" class="icono peligro" data-accion="borrar-ejercicio" data-id="${e.id}" aria-label="Eliminar ${esc(e.nombre)}">🗑</button></li>`).join("")}</ul>`
+          : `<p class="nota">Sin ejercicios todavía.</p>`}
+        <form class="fila" data-form="ejercicio" data-grupo="${esc(grupo)}" autocomplete="off">
+          <input name="nombre" placeholder="Nuevo ejercicio (ej. Press banca)" maxlength="60" required aria-label="Nuevo ejercicio de ${esc(grupo)}">
+          <button class="primario" aria-label="Añadir ejercicio">+</button>
+        </form>
+      </div>
+    </details>`;
   }
   return html;
 }
@@ -353,7 +389,33 @@ function gruposProgreso() {
     g.ejercicios.set(eClave, ex);
     grupos.set(gClave, g);
   }
-  return [...grupos.values()].sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, "es"));
+    const lista = [...grupos.values()].sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, "es"));
+  if (ordenProgreso.length) {
+    const idx = new Map(ordenProgreso.map((k, i) => [k, i]));
+    lista.sort((a, b) => {
+      const ia = idx.has(a.clave) ? idx.get(a.clave) : Infinity;
+      const ib = idx.has(b.clave) ? idx.get(b.clave) : Infinity;
+      if (ia !== ib) return ia - ib;
+      return a.etiqueta.localeCompare(b.etiqueta, "es");
+    });
+  }
+  return lista;
+}
+
+/** Devuelve los ejercicios de un grupo aplicando el orden guardado. */
+function ordenarEjerciciosDeGrupo(g) {
+  const lista = [...g.ejercicios.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const orden = ordenEjerciciosProgreso[g.clave];
+  if (Array.isArray(orden) && orden.length) {
+    const idx = new Map(orden.map((k, i) => [k, i]));
+    lista.sort((a, b) => {
+      const ia = idx.has(a.clave) ? idx.get(a.clave) : Infinity;
+      const ib = idx.has(b.clave) ? idx.get(b.clave) : Infinity;
+      if (ia !== ib) return ia - ib;
+      return a.nombre.localeCompare(b.nombre, "es");
+    });
+  }
+  return lista;
 }
 
 function vistaProgreso() {
@@ -361,20 +423,115 @@ function vistaProgreso() {
   if (!grupos.length) {
     return vacio("Cuando crees ejercicios y registres sesiones, verás aquí tu progresión.", "Ir al plan", "plan");
   }
-  return `<p class="nota">Peso máximo de cada sesión. Avance = peso actual − peso inicial.</p>`
+  const barra = modoOrdenProgreso
+    ? `<div class="orden-barra">
+        <span>Ordenando grupos: usa ▲▼</span>
+        <button type="button" class="primario chico" data-accion="orden-listo">Listo</button>
+      </div>`
+    : "";
+  return barra
+    + `<p class="nota">Peso máximo de cada sesión. Avance = peso actual − peso inicial.</p>`
     + grupos.map(htmlGrupoProgreso).join("");
 }
 
+/* ----------------------------- Vista: SALUD -------------------------- */
+
+function vistaSalud() {
+  const s = estado.salud;
+  const modo = s.modo;
+  const res = modo === "imc" ? s.resultadoIMC : s.resultadoMasa;
+
+  let html = `<section class="tarjeta">
+    <h2>Salud</h2>
+    <div class="salud-info">
+      <p>El <b>IMC</b> relaciona tu peso con tu estatura. Es un indicador general, pero no distingue entre músculo y grasa.</p>
+      <p>La <b>masa relativa</b> estima tu porcentaje de grasa corporal a partir de la estatura y la circunferencia de la cintura. Refleja mejor la composición corporal si entrenas fuerza.</p>
+    </div>
+    <div class="salud-tabs" role="tablist" aria-label="Tipo de cálculo">
+      <button type="button" role="tab" aria-selected="${modo === "imc"}" class="salud-tab${modo === "imc" ? " activo" : ""}" data-accion="salud-modo" data-modo="imc">Calcular IMC</button>
+      <button type="button" role="tab" aria-selected="${modo === "masa"}" class="salud-tab${modo === "masa" ? " activo" : ""}" data-accion="salud-modo" data-modo="masa">Calcular masa relativa</button>
+    </div>`;
+
+  if (modo === "imc") {
+    html += `<form class="salud-form" data-form="salud-imc" autocomplete="off">
+      <label>Peso (kg)
+        <input name="peso" type="number" step="any" min="0" inputmode="decimal" value="${esc(s.peso)}" required>
+      </label>
+      <label>Estatura (cm)
+        <input name="estatura" type="number" step="any" min="0" inputmode="decimal" value="${esc(s.estatura)}" required>
+      </label>
+      <button class="primario grande">Calcular IMC</button>
+    </form>`;
+  } else {
+    html += `<form class="salud-form" data-form="salud-masa" autocomplete="off">
+      <label>Estatura (cm)
+        <input name="estatura" type="number" step="any" min="0" inputmode="decimal" value="${esc(s.estatura)}" required>
+      </label>
+      <label>Cintura (cm)
+        <input name="cintura" type="number" step="any" min="0" inputmode="decimal" value="${esc(s.cintura)}" required>
+      </label>
+      <label>Sexo
+        <select name="sexo">
+          <option value="h"${s.sexo === "h" ? " selected" : ""}>Hombre</option>
+          <option value="m"${s.sexo === "m" ? " selected" : ""}>Mujer</option>
+        </select>
+      </label>
+      <button class="primario grande">Calcular masa relativa</button>
+    </form>`;
+  }
+
+  if (res) {
+    html += `<div class="salud-resultado" role="status">
+      <div class="etiqueta">${res.titulo}</div>
+      <div class="valor">${res.valor}${res.unidad}</div>
+      <div class="rango">${res.rango}</div>
+    </div>`;
+  }
+
+  html += `</section>`;
+  return html;
+}
+
+function calcularIMC(datos) {
+  const peso = parseFloat(datos.get("peso"));
+  const estaturaCm = parseFloat(datos.get("estatura"));
+  if (!(peso > 0) || !(estaturaCm > 0)) return aviso("Revisa los datos", "error");
+  const estatura = estaturaCm / 100; // cm → m
+  const imc = peso / (estatura * estatura);
+  const rango = imc < 18.5 ? "Bajo peso"
+    : imc < 25 ? "Peso normal"
+    : imc < 30 ? "Sobrepeso"
+    : "Obesidad";
+  estado.salud.resultadoIMC = { titulo: "IMC", valor: imc.toFixed(1), unidad: "", rango };
+  render();
+}
+
+function calcularMasa(datos) {
+  const estatura = parseFloat(datos.get("estatura"));
+  const cintura = parseFloat(datos.get("cintura"));
+  const sexo = datos.get("sexo") === "m" ? "m" : "h";
+  if (!(estatura > 0) || !(cintura > 0)) return aviso("Revisa los datos", "error");
+  // Fórmula Relative Fat Mass (Woolcott & Bergman, 2018), altura y cintura en cm.
+  const base = sexo === "m" ? 76 : 64;
+  const rfm = base - (20 * estatura / cintura);
+  if (!(rfm > 0) || rfm >= 100) return aviso("Los valores no son razonables", "error");
+  const rango = sexo === "m"
+    ? (rfm < 21 ? "Bajo" : rfm <= 31 ? "Normal" : "Alto")
+    : (rfm < 14 ? "Bajo" : rfm <= 24 ? "Normal" : "Alto");
+  estado.salud.resultadoMasa = { titulo: "Masa relativa", valor: rfm.toFixed(1), unidad: "%", rango };
+  render();
+}
+
 function htmlGrupoProgreso(g) {
-  const lista = [...g.ejercicios.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const lista = ordenarEjerciciosDeGrupo(g);
   return `<details class="grupo" data-prog="1" data-clave="${esc(g.clave)}"${estado.abiertosProg.has(g.clave) ? " open" : ""}>
     <summary><span class="grupo-nombre">${esc(g.etiqueta)}</span>
       <span class="grupo-info">${lista.length} ejercicio${lista.length === 1 ? "" : "s"}</span></summary>
-    <div class="grupo-cuerpo">${lista.map(htmlEjercicioProgreso).join("")}</div>
+    <div class="grupo-cuerpo">${lista.map((ex) => htmlEjercicioProgreso(ex, g.clave)).join("")}</div>
   </details>`;
 }
 
-function htmlEjercicioProgreso(ex) {
+function htmlEjercicioProgreso(ex, grupoClave = "") {
   const sesiones = sesionesDe(registrosValidos(ex.ids));
   if (!sesiones.length) {
     return `<div class="ep-vacio"><span class="ep-nombre">${esc(ex.nombre)}</span><span class="ep-sub">Sin registros todavía</span></div>`;
@@ -389,10 +546,19 @@ function htmlEjercicioProgreso(ex) {
   const delta = sesiones.length < 2 ? "1ª sesión" : `${dif > 0 ? "+" : ""}${num(dif)} kg${pct}`;
   const n = sesiones.length;
 
-  return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
+    // Meta: buscar en cualquiera de los ejercicios consolidados
+  let meta = null;
+  for (const id of ex.ids) {
+    const exDoc = estado.ejercicios.find((x) => x.id === id);
+    if (exDoc?.meta != null && Number.isFinite(Number(exDoc.meta))) { meta = Number(exDoc.meta); break; }
+  }
+  const metaPct = meta > 0 ? Math.min(100, Math.round((actual / meta) * 100)) : 0;
+  const metaSub = meta != null ? ` · meta ${num(meta)} kg (${metaPct}%)` : "";
+
+    return `<details class="ej-prog" data-prog="1" data-clave="${esc(ex.clave)}" data-grupo="${esc(grupoClave)}"${estado.abiertosProg.has(ex.clave) ? " open" : ""}>
     <summary><span class="ep-txt">
       <span class="ep-linea"><span class="ep-nombre">${esc(ex.nombre)}</span><b class="ep-delta ${clase}">${delta}</b></span>
-      <span class="ep-sub">${num(inicial)} → ${num(actual)} kg · máx. ${num(maximo)} kg · ${n} ${n === 1 ? "sesión" : "sesiones"}</span>
+      <span class="ep-sub">${num(inicial)} → ${num(actual)} kg · máx. ${num(maximo)} kg · ${n} ${n === 1 ? "sesión" : "sesiones"}${metaSub}</span>
     </span></summary>
     <div class="ep-cuerpo">
       <div class="stats">
@@ -400,10 +566,12 @@ function htmlEjercicioProgreso(ex) {
         <div class="stat"><b>${num(actual)}</b><span>Actual (kg)</span></div>
         <div class="stat"><b>${num(maximo)}</b><span>Máximo (kg)</span></div>
       </div>
+      ${meta != null ? `<div class="meta-barra" aria-label="Progreso hacia la meta"><span style="width:${metaPct}%"></span></div>` : ""}
       <div class="grafica">${dibujarGrafica(sesiones.slice(-40).map((s) => ({ x: fechaCorta(s.fecha), y: s.pesoMax })), "kg")}</div>
       ${[...sesiones].reverse().map((s) => `
       <div class="sesion"><h4>${fechaLarga(s.fecha)}</h4><ul>${s.registros.map((r) => `
         <li><span>${textoRegistro(r)}</span>
+          <button type="button" data-accion="editar-registro" data-id="${esc(r.id)}" aria-label="Editar este registro">✎</button>
           <button type="button" data-accion="borrar-registro" data-id="${esc(r.id)}" aria-label="Eliminar este registro">✕</button></li>`).join("")}</ul></div>`).join("")}
     </div>
   </details>`;
@@ -463,8 +631,156 @@ vista.addEventListener("click", (ev) => {
     case "quitar-grupo": quitarGrupo(d.grupo); break;
     case "editar-ejercicio": abrirEditor(d.id); break;
     case "borrar-ejercicio": borrarEjercicio(d.id); break;
+    case "editar-registro": abrirEditorRegistro(d.id); break;
+    case "salud-modo": estado.salud.modo = d.modo; render(); break;
+
+    case "mover-grupo":
+      ev.preventDefault();
+      ev.stopPropagation();
+      moverGrupoProgreso(d.grupo, Number(d.dir));
+      break;
+
+    case "orden-listo":
+      modoOrdenProgreso = false;
+      render();
+      break;
   }
 });
+
+function moverGrupoProgreso(clave, dir) {
+  const actuales = gruposProgreso().map((g) => g.clave);
+  const i = actuales.indexOf(clave);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= actuales.length) return;
+  [actuales[i], actuales[j]] = [actuales[j], actuales[i]];
+  ordenProgreso = actuales;
+  tarea(() => DB.guardarOrdenProgreso(actuales));
+  render();
+}
+
+function abrirAccionesEjercicio(grupoClave, ejercicioClave) {
+  const g = gruposProgreso().find((x) => x.clave === grupoClave);
+  const ex = g?.ejercicios.get(ejercicioClave);
+  if (!g || !ex) return;
+
+  modal.innerHTML = `
+    <form class="modal-form" data-form="acciones-ejercicio">
+      <h3>${esc(ex.nombre)}</h3>
+      <p class="nota">${esc(g.etiqueta)}</p>
+      <div class="fila-botones">
+        <button type="button" class="sec" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}" data-dir="-1">▲ Subir</button>
+        <button type="button" class="sec" data-accion="mover-ejercicio" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}" data-dir="1">▼ Bajar</button>
+      </div>
+      <div class="fila-botones">
+        <button type="button" class="sec" data-accion="borrar-ejercicio-progreso" data-grupo="${esc(grupoClave)}" data-ejercicio="${esc(ejercicioClave)}">🗑 Eliminar</button>
+        <button type="button" class="sec" data-accion="cerrar-modal">Cancelar</button>
+      </div>
+    </form>`;
+  modal.showModal();
+}
+
+function moverEjercicioProgreso(grupoClave, ejercicioClave, dir) {
+  const g = gruposProgreso().find((x) => x.clave === grupoClave);
+  if (!g) return;
+
+  const actuales = ordenarEjerciciosDeGrupo(g).map((ex) => ex.clave);
+  const i = actuales.indexOf(ejercicioClave);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= actuales.length) return;
+
+  [actuales[i], actuales[j]] = [actuales[j], actuales[i]];
+  ordenEjerciciosProgreso = { ...ordenEjerciciosProgreso, [grupoClave]: actuales };
+  tarea(() => DB.guardarOrdenEjerciciosProgreso(ordenEjerciciosProgreso));
+  render();
+  aviso("Orden actualizado");
+}
+
+function borrarEjercicioProgreso(grupoClave, ejercicioClave) {
+  const g = gruposProgreso().find((x) => x.clave === grupoClave);
+  const ex = g?.ejercicios.get(ejercicioClave);
+  if (!g || !ex) return;
+
+  const totalRegs = [...ex.ids].reduce((n, id) => n + registrosDe(id).length, 0);
+  const texto = `¿Eliminar «${ex.nombre}»? Se borrarán ${ex.ids.size} ejercicio(s) y ${totalRegs} registro(s).`;
+  if (!confirm(texto)) return;
+
+  [...ex.ids].forEach((id) => tarea(() => DB.eliminarEjercicio(id)));
+
+  if (Array.isArray(ordenEjerciciosProgreso[grupoClave])) {
+    const nuevo = ordenEjerciciosProgreso[grupoClave].filter((k) => k !== ejercicioClave);
+    ordenEjerciciosProgreso = { ...ordenEjerciciosProgreso, [grupoClave]: nuevo };
+    tarea(() => DB.guardarOrdenEjerciciosProgreso(ordenEjerciciosProgreso));
+  }
+  render();
+}
+
+/* Pulsación larga (5 s) en Progreso:
+   - sobre un grupo muscular → activa/desactiva el modo orden de grupos (▲▼).
+   - sobre un ejercicio → abre modal para subir/bajar o eliminar ese ejercicio. */
+let timerPulsacion = null;
+let objetivoPulsacion = null;
+let tipoPulsacion = null; // "grupo" | "ejercicio"
+let inicioPulsacion = null;
+let suprimirClickProgreso = false;
+
+vista.addEventListener("pointerdown", (ev) => {
+  if (estado.vista !== "progreso") return;
+  if (ev.target.closest("button")) return;
+
+  const ejSummary = ev.target.closest("details.ej-prog[data-prog] > summary");
+  const grpSummary = ejSummary ? null : ev.target.closest("details.grupo[data-prog] > summary");
+  const summary = ejSummary || grpSummary;
+  if (!summary) return;
+
+  objetivoPulsacion = summary;
+  tipoPulsacion = ejSummary ? "ejercicio" : "grupo";
+  inicioPulsacion = { x: ev.clientX, y: ev.clientY };
+  clearTimeout(timerPulsacion);
+
+  timerPulsacion = setTimeout(() => {
+    if (!objetivoPulsacion) return;
+    suprimirClickProgreso = true;
+
+    if (tipoPulsacion === "ejercicio") {
+      const det = objetivoPulsacion.closest("details.ej-prog");
+      abrirAccionesEjercicio(det.dataset.grupo, det.dataset.clave);
+      aviso("Opciones del ejercicio");
+    } else {
+      modoOrdenProgreso = !modoOrdenProgreso;
+      render();
+      aviso(modoOrdenProgreso ? "Modo orden activado: usa ▲▼" : "Modo orden desactivado");
+    }
+
+    objetivoPulsacion = null;
+    tipoPulsacion = null;
+    setTimeout(() => { suprimirClickProgreso = false; }, 400);
+  }, 5000);
+});
+
+const cancelarPulsacion = () => {
+  clearTimeout(timerPulsacion);
+  timerPulsacion = null;
+  objetivoPulsacion = null;
+  tipoPulsacion = null;
+  inicioPulsacion = null;
+};
+
+vista.addEventListener("pointerup", cancelarPulsacion);
+vista.addEventListener("pointercancel", cancelarPulsacion);
+vista.addEventListener("pointermove", (ev) => {
+  if (!objetivoPulsacion || !inicioPulsacion) return;
+  if (Math.hypot(ev.clientX - inicioPulsacion.x, ev.clientY - inicioPulsacion.y) > 10) {
+    cancelarPulsacion();
+  }
+});
+
+/* Evita que al soltar tras la pulsación larga se despliegue/colapse el grupo o ejercicio */
+vista.addEventListener("click", (ev) => {
+  if (suprimirClickProgreso && ev.target.closest("details[data-prog] > summary")) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+}, true);
 
 /* ----- Formularios ----- */
 vista.addEventListener("submit", (ev) => {
@@ -477,6 +793,8 @@ vista.addEventListener("submit", (ev) => {
     case "registro": guardarRegistro(form.dataset.ej, datos); break;
     case "grupo": anadirGrupo(String(datos.get("grupo"))); break;
     case "ejercicio": anadirEjercicio(form.dataset.grupo, String(datos.get("nombre"))); break;
+    case "salud-imc": calcularIMC(datos); break;
+    case "salud-masa": calcularMasa(datos); break;
   }
 });
 
@@ -487,8 +805,9 @@ vista.addEventListener("input", (ev) => recordarBorrador(ev.target));
    El evento "toggle" no burbujea, por eso se escucha en la fase de captura (true). ----- */
 vista.addEventListener("toggle", (ev) => {
   const el = ev.target;
-  const conjunto = el.matches?.("details[data-prog]") ? estado.abiertosProg   // Progreso (grupo o ejercicio)
-    : el.matches?.("details.grupo") ? estado.abiertos                          // Hoy (grupo)
+    const conjunto = el.matches?.("details[data-prog]") ? estado.abiertosProg
+    : el.matches?.("details[data-plan-grupo]") ? estado.abiertosPlan
+    : el.matches?.("details.grupo") ? estado.abiertos
     : null;
   if (!conjunto) return;
   if (el.open) conjunto.add(el.dataset.clave);
@@ -497,8 +816,13 @@ vista.addEventListener("toggle", (ev) => {
 
 function recordarBorrador(campo) {
   const tarjeta = campo.closest("[data-ej]");
-  if (!tarjeta || !campo.name) return;
-  (estado.borradores[tarjeta.dataset.ej] ??= {})[campo.name] = campo.value;
+  if (tarjeta && campo.name) {
+    (estado.borradores[tarjeta.dataset.ej] ??= {})[campo.name] = campo.value;
+    return;
+  }
+  if (campo.closest(".salud-form") && campo.name) {
+    estado.salud[campo.name] = campo.value;
+  }
 }
 
 /* ----- Al tocar un campo numérico, se selecciona su contenido para sobrescribir rápido ----- */
@@ -508,15 +832,76 @@ vista.addEventListener("focusin", (ev) => {
 
 /* ----- Ventana de edición ----- */
 modal.addEventListener("click", (ev) => {
-  if (ev.target === modal || ev.target.closest("[data-accion='cerrar-modal']")) modal.close();
+  if (ev.target === modal || ev.target.closest("[data-accion='cerrar-modal']")) {
+    modal.close();
+    return;
+  }
+
+  const boton = ev.target.closest("[data-accion]");
+  if (!boton) return;
+  const d = boton.dataset;
+
+  if (d.accion === "mover-ejercicio") {
+    ev.preventDefault();
+    moverEjercicioProgreso(d.grupo, d.ejercicio, Number(d.dir));
+    modal.close();
+  } else if (d.accion === "borrar-ejercicio-progreso") {
+    ev.preventDefault();
+    borrarEjercicioProgreso(d.grupo, d.ejercicio);
+    modal.close();
+  }
 });
+
 modal.addEventListener("submit", (ev) => {
   ev.preventDefault();
   const form = ev.target;
   const datos = new FormData(form);
-  const nombre = String(datos.get("nombre")).trim();
-  if (!nombre) return;
-  tarea(() => DB.editarEjercicio(form.dataset.ej, { nombre, grupo: String(datos.get("grupo")) }));
+  const tipo = form.dataset.form;
+
+  if (tipo === "editar-ejercicio") {
+    const id = form.dataset.ej;
+    const nombre = String(datos.get("nombre")).trim();
+    if (!nombre) return;
+    const grupo = String(datos.get("grupo"));
+    const metaRaw = String(datos.get("meta") ?? "").trim();
+    let meta = null;
+    if (metaRaw !== "") {
+      meta = parseFloat(metaRaw);
+      if (!(meta > 0)) return aviso("Meta inválida", "error");
+    }
+    const original = estado.ejercicios.find((x) => x.id === id);
+    tarea(async () => {
+      await DB.editarEjercicio(id, { nombre, grupo, meta });
+      // Si el nombre/grupo no cambió, propagamos la meta a los ejercicios consolidados con la misma clave.
+      if (original && original.grupo === grupo && original.nombre === nombre) {
+        const key = `${normalizar(grupo)}|${normalizar(nombre)}`;
+        for (const e of estado.ejercicios) {
+          if (e.id === id) continue;
+          if (`${normalizar(e.grupo)}|${normalizar(e.nombre)}` === key) {
+            await DB.editarEjercicio(e.id, { meta });
+          }
+        }
+      }
+    });
+  } else if (tipo === "editar-registro") {
+    const peso = parseFloat(datos.get("peso"));
+    const reps = parseInt(datos.get("reps"), 10);
+    const series = parseInt(datos.get("series"), 10);
+    if (!(peso >= 0) || !(reps >= 1) || !(series >= 1)) return aviso("Revisa los valores", "error");
+    tarea(() => DB.editarRegistro(form.dataset.reg, { peso, reps, series }));
+  } else if (tipo === "editar-duraciones") {
+    const d1Min = parseFloat(datos.get("d1"));
+    const d2Raw = String(datos.get("d2") ?? "").trim();
+    const d2Min = d2Raw === "" ? null : parseFloat(d2Raw);
+    const mins = [d1Min, d2Min].filter((n) => n != null && Number.isFinite(n) && n > 0);
+    if (!mins.length) return aviso("Indica al menos una duración", "error");
+    const arr = mins.map((m) => Math.round(m * 60));
+    duraciones = arr;
+    guardarDuraciones(arr);
+    if (!duraciones.includes(temporizador.ultima)) temporizador.ultima = duraciones[0];
+    pintarTemporizador();
+  }
+
   modal.close();
 });
 
@@ -525,6 +910,7 @@ modal.addEventListener("submit", (ev) => {
 /* ====================================================================== */
 
 function irA(destino) {
+  if (destino !== "progreso") modoOrdenProgreso = false;
   estado.vista = destino;
   render();
   window.scrollTo({ top: 0 });
@@ -542,7 +928,7 @@ function guardarRegistro(ejercicioId, datos) {
   // Dejamos los valores en la tarjeta: la próxima sesión casi siempre parte de ellos.
   estado.borradores[ejercicioId] = { peso: num(peso), reps: String(reps), series: String(series) };
   aviso("Guardado ✔");
-  ofrecerTemporizador(); // tras cada serie: ¿60 o 90 s de descanso?
+  //ofrecerTemporizador(); // tras cada serie: ¿60 o 90 s de descanso?
 }
 
 /** Primera letra en mayúscula: "pecho" → "Pecho". */
@@ -609,12 +995,44 @@ function abrirEditor(id) {
   modal.showModal();
 }
 
+function abrirEditorRegistro(id) {
+  const r = estado.registros.find((x) => x.id === id);
+  if (!r) return;
+  modal.innerHTML = `
+    <form class="modal-form" data-form="editar-registro" data-reg="${esc(id)}">
+      <h3>Editar registro</h3>
+      <label>Peso (kg)<input name="peso" type="number" step="any" min="0" value="${esc(r.peso)}" required></label>
+      <label>Repeticiones<input name="reps" type="number" step="1" min="1" value="${esc(r.reps)}" required></label>
+      <label>Series<input name="series" type="number" step="1" min="1" value="${esc(r.series)}" required></label>
+      <div class="fila-botones">
+        <button type="button" class="sec" data-accion="cerrar-modal">Cancelar</button>
+        <button class="primario">Guardar</button>
+      </div>
+    </form>`;
+  modal.showModal();
+}
+
+function abrirEditorDuraciones() {
+  modal.innerHTML = `
+    <form class="modal-form" data-form="editar-duraciones">
+      <h3>Duraciones de descanso</h3>
+      <p class="nota">Una o dos duraciones (en minutos).</p>
+      <label>Duración 1 (min)<input name="d1" type="number" step="0.5" min="0.5" max="10" value="${minutos(duraciones[0] ?? 60)}" required></label>
+      <label>Duración 2 (min, opcional)<input name="d2" type="number" step="0.5" min="0.5" max="10" value="${duraciones[1] ? minutos(duraciones[1]) : ""}" placeholder="Vacío = no usar"></label>
+      <div class="fila-botones">
+        <button type="button" class="sec" data-accion="cerrar-modal">Cancelar</button>
+        <button class="primario">Guardar</button>
+      </div>
+    </form>`;
+  modal.showModal();
+}
+
 /* ====================================================================== */
 /*  Temporizador de descanso                                              */
 /* ====================================================================== */
 
 // Opciones de descanso, en segundos. Para añadir otra (p. ej. 120), agrégala aquí.
-const DURACIONES = [60, 90];
+//const DURACIONES = [60, 90];
 
 const temporizador = {
   visible: false,
@@ -638,6 +1056,11 @@ const mmss = (ms) => {
   const s = Math.ceil(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
+/** Segundos → texto en minutos sin ceros sobrantes (150 → "2.5"). */
+const minutos = (s) => {
+  const m = s / 60;
+  return Number.isInteger(m) ? String(m) : String(Math.round(m * 100) / 100);
+};
 
 /* ----- Aviso sonoro y vibración (los navegadores solo permiten sonido tras un toque del usuario) ----- */
 let audio;
@@ -647,6 +1070,7 @@ function prepararAudio() {
     audio.resume?.();
   } catch { /* sin audio: seguimos sin sonido */ }
 }
+
 function avisarFinDescanso() {
   try {
     if (audio) {
@@ -665,6 +1089,28 @@ function avisarFinDescanso() {
   } catch { /* no es crítico */ }
 }
 
+function pedirPermisoNotificaciones() {
+  if (!("Notification" in window)) return;
+  if (Notification.permission === "default") {
+    Notification.requestPermission().catch(() => {});
+  }
+}
+
+function notificarFinDescanso() {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  try {
+    const n = new Notification("⏱ ¡Descanso terminado!", {
+      body: "Ya puedes continuar tu entrenamiento.",
+      tag: "descanso-terminado",
+      renotify: true,
+      requireInteraction: true,
+    });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch {
+    /* Algunos navegadores (p. ej. Chrome Android) exigen service worker para new Notification */
+  }
+}
+
 /* ----- Control de la cuenta regresiva ----- */
 
 /** Muestra el panel para elegir 60 / 90 s (se llama al guardar una serie y desde el botón ⏱). */
@@ -679,6 +1125,7 @@ function ofrecerTemporizador() {
 function iniciarTemporizador(segundos) {
   const t = temporizador;
   prepararAudio();
+  pedirPermisoNotificaciones();
   t.total = t.ultima = segundos;
   t.finMs = Date.now() + segundos * 1000;
   t.estado = "corriendo";
@@ -717,6 +1164,7 @@ function terminarTemporizador() {
   t.estado = "terminado";
   t.restanteMs = 0;
   avisarFinDescanso();
+  notificarFinDescanso();
   pintarTemporizador();
 }
 
@@ -755,8 +1203,9 @@ function pintarTemporizador() {
     </div>`;
 
   if (t.estado === "elegir") {
-    panel.innerHTML = cabecera + `<div class="tmp-opciones">${DURACIONES.map((s) => `
-      <button type="button" class="${s === t.ultima ? "primario" : ""}" data-tmp="iniciar" data-seg="${s}">${s} s</button>`).join("")}</div>`;
+    panel.innerHTML = cabecera + `<div class="tmp-opciones">${duraciones.map((s) => `
+      <button type="button" class="${s === t.ultima ? "primario" : ""}" data-tmp="iniciar" data-seg="${s}">${minutos(s)} min</button>`).join("")}</div>
+      <button type="button" class="sec chico" data-tmp="editar-duraciones">⚙ Personalizar duraciones</button>`;
     return;
   }
 
@@ -783,6 +1232,7 @@ function alClicTemporizador(ev) {
     case "reanudar": reanudarTemporizador(); break;
     case "reiniciar": iniciarTemporizador(temporizador.total); break; // vuelve a la duración elegida y arranca
     case "cerrar": cerrarTemporizador(); break;
+    case "editar-duraciones": abrirEditorDuraciones(); break;
   }
 }
 
@@ -792,6 +1242,7 @@ function alClicTemporizador(ev) {
 
 function suscribir() {
   detener();
+  migradoOrdenProgreso = false;
   estado.listo = { planes: false, ejercicios: false, registros: false };
 
   cancelarSuscripciones = [
@@ -810,6 +1261,34 @@ function suscribir() {
     DB.observar("registros", (docs) => {
       estado.registros = docs.sort((a, b) => String(a.fecha ?? "").localeCompare(String(b.fecha ?? "")) || (a.ts ?? 0) - (b.ts ?? 0));
       estado.listo.registros = true;
+      render();
+    }, alFallar),
+
+        DB.observarConfigProgreso((data) => {
+      const orden = Array.isArray(data.orden) ? data.orden.filter((x) => typeof x === "string") : [];
+      ordenEjerciciosProgreso = (data.ordenEjercicios && typeof data.ordenEjercicios === "object" && !Array.isArray(data.ordenEjercicios))
+        ? data.ordenEjercicios
+        : {};
+
+      // Migración única desde localStorage (solo para el orden de grupos).
+      if (!migradoOrdenProgreso) {
+        migradoOrdenProgreso = true;
+        if (!orden.length) {
+          try {
+            const raw = localStorage.getItem("ordenProgreso");
+            const local = raw ? JSON.parse(raw) : null;
+            if (Array.isArray(local) && local.length) {
+              ordenProgreso = local.filter((x) => typeof x === "string");
+              tarea(() => DB.guardarOrdenProgreso(ordenProgreso));
+              localStorage.removeItem("ordenProgreso");
+              render();
+              return;
+            }
+          } catch { /* sin localStorage */ }
+        }
+      }
+
+      ordenProgreso = orden;
       render();
     }, alFallar),
   ];
@@ -838,6 +1317,11 @@ function arrancar() {
     DB.entrar().catch((err) => $("#login-msg").textContent = `No se pudo iniciar sesión (${err.code || err.message}).`);
   });
   $("#btn-salir").addEventListener("click", () => DB.salir());
+    document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && temporizador.estado === "corriendo" && msRestantes() <= 0) {
+      terminarTemporizador();
+    }
+  });
   $("#btn-temporizador").addEventListener("click", ofrecerTemporizador);
   $("#temporizador").addEventListener("click", alClicTemporizador);
   $(".tabbar").addEventListener("click", (ev) => {
