@@ -99,6 +99,32 @@ export function guardarPlan(dia, grupos) {
   return setDoc(documento("planes", dia), { grupos });
 }
 
+/* ------------------------------- Config ------------------------------ */
+
+/** Guarda el orden de grupos (merge para no borrar ordenEjercicios). */
+export function guardarOrdenProgreso(orden) {
+  return setDoc(documento("config", "progreso"), { orden }, { merge: true });
+}
+
+/** Guarda el orden de ejercicios dentro de cada grupo. */
+export function guardarOrdenEjerciciosProgreso(ordenEjercicios) {
+  return setDoc(documento("config", "progreso"), { ordenEjercicios }, { merge: true });
+}
+
+/** Escucha en tiempo real la configuración de Progreso: { orden, ordenEjercicios }. */
+export function observarConfigProgreso(cb, alError) {
+  return onSnapshot(
+    documento("config", "progreso"),
+    (snap) => cb(snap.exists() ? snap.data() : {}),
+    alError,
+  );
+}
+
+/** Compatibilidad: si aún usas observarOrdenProgreso en algún sitio. */
+export function observarOrdenProgreso(cb, alError) {
+  return observarConfigProgreso((data) => cb(data.orden ?? []), alError);
+}
+
 /* ----------------------------- Ejercicios ---------------------------- */
 
 export function crearEjercicio({ dia, grupo, nombre }) {
@@ -130,4 +156,8 @@ export function crearRegistro({ ejercicioId, fecha, peso, reps, series }) {
 
 export function eliminarRegistro(id) {
   return deleteDoc(documento("registros", id));
+}
+
+export function editarRegistro(id, cambios) {
+  return updateDoc(documento("registros", id), cambios);
 }
